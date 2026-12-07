@@ -1,6 +1,5 @@
 """TerraVision demo dashboard.
 
-Run from the repo root:
     pip install -r app/requirements.txt
     streamlit run app/streamlit_app.py
 
@@ -21,7 +20,7 @@ from PIL import Image
 
 import terra_models as tm
 
-st.set_page_config(page_title="TerraVision", page_icon="🛰️", layout="wide")
+st.set_page_config(page_title="TerraVision", layout="wide")
 
 TILE = 64          # EuroSAT tile size in pixels
 PIXEL_M = 10       # Sentinel-2 RGB resolution
@@ -93,7 +92,7 @@ def prob_chart(probs: np.ndarray, names: list[str]):
 entries = get_entries()
 loadable = [e for e in entries if e.checkpoint is not None]
 
-st.sidebar.title("🛰️ TerraVision")
+st.sidebar.title("TerraVision")
 st.sidebar.caption("Land-cover classification and change detection on Sentinel-2 imagery · "
                    "COMP 569 Group 10")
 
@@ -140,7 +139,7 @@ def need_model() -> bool:
     return True
 
 
-tab_classify, tab_change, tab_exp = st.tabs(["🔍 Classify a tile", "🌳 Detect change", "📊 Experiments"])
+tab_classify, tab_change, tab_exp = st.tabs(["Classify a tile", "Detect change", "Experiments"])
 
 # --------------------------------------------------------------------------- #
 # Tab 1: classify a tile
