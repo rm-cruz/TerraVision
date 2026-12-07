@@ -1,0 +1,4 @@
+# Extra packages for the demo dashboard (on top of ../requirements.txt)
+streamlit>=1.50
+pandas
+pyarrow<21   # newer pyarrow needs numpy>=2, but the repo pins numpy<2 for PyTorch
