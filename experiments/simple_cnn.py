@@ -106,14 +106,31 @@ def build_loaders(args):
     split_path = args.split or os.path.join(args.out, "split.json")
     split = make_split(labels, args.seed, split_path)
 
-    train_tf = transforms.Compose([
-        transforms.RandomHorizontalFlip(),
-        transforms.RandomVerticalFlip(),
-        transforms.RandomRotation(90),
-        transforms.ColorJitter(brightness=0.2, contrast=0.2),
-        transforms.ToTensor(),
-        transforms.Normalize(MEAN, STD),
-    ])
+    if getattr(args, "no_augment", False):
+        print("Augmentation: OFF")
+        train_tf = transforms.Compose([transforms.ToTensor(), transforms.Normalize(MEAN, STD)])
+    else:
+        train_tf = transforms.Compose([
+            transforms.RandomHorizontalFlip(),
+            transforms.RandomVerticalFlip(),
+            transforms.RandomRotation(90),
+            transforms.ColorJitter(brightness=0.2, contrast=0.2),
+            transforms.ToTensor(),
+            transforms.Normalize(MEAN, STD),
+        ])
+
+    # Exp 8: subsample the TRAIN set only (val/test unchanged so results stay comparable)
+    limit = getattr(args, "limit_per_class", None)
+    if limit:
+        rng = np.random.RandomState(args.seed)
+        train_idx = list(split["train"])
+        rng.shuffle(train_idx)
+        kept, seen = [], {c: 0 for c in range(len(CLASS_NAMES))}
+        for i in train_idx:
+            if seen[labels[i]] < limit:
+                kept.append(i); seen[labels[i]] += 1
+        split = {**split, "train": sorted(kept)}
+        print(f"Limiting train set to {limit} per class -> {len(kept)} images")
     eval_tf = transforms.Compose([
         transforms.ToTensor(),
         transforms.Normalize(MEAN, STD),
@@ -234,6 +251,8 @@ def main():
     p.add_argument("--patience", type=int, default=7, help="early stopping on val macro-F1")
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--no-augment", action="store_true", help="Exp 7: disable train augmentation")
+    p.add_argument("--limit-per-class", type=int, default=None, help="Exp 8: cap train images per class")
     args = p.parse_args()
 
     os.makedirs(args.out, exist_ok=True)

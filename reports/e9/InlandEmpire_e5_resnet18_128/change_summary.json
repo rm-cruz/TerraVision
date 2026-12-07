@@ -1,0 +1,145 @@
+{
+  "region": "InlandEmpire",
+  "checkpoint": "e5_resnet18_128",
+  "input": "jpeg",
+  "img_size": 128,
+  "years": [
+    "2020",
+    "2025"
+  ],
+  "grid_tiles": [
+    34,
+    29
+  ],
+  "tile_km2": 0.4096,
+  "valid_tiles": 908,
+  "class_tiles": {
+    "2020": {
+      "Forest": 0,
+      "Built-up": 693,
+      "Other": 227
+    },
+    "2025": {
+      "Forest": 1,
+      "Built-up": 696,
+      "Other": 213
+    }
+  },
+  "transition_tiles_from_rows_to_cols": [
+    [
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      671,
+      10
+    ],
+    [
+      1,
+      23,
+      203
+    ]
+  ],
+  "changed_tiles": 34,
+  "area_km2": {
+    "forest_to_other": 0.0,
+    "to_forest": 0.4096,
+    "to_built_up": 9.4208,
+    "built_up_to_other": 4.096
+  },
+  "mean_confidence": {
+    "2020": 0.9764227867126465,
+    "2025": 0.9812911748886108
+  },
+  "worldcover_2021": {
+    "ref_tiles": {
+      "Forest": 14,
+      "Built-up": 642,
+      "Other": 268
+    },
+    "vs_2020": {
+      "tiles": 920,
+      "overall_agreement": 0.8869565217391304,
+      "confusion_ref_rows_pred_cols": [
+        [
+          0,
+          1,
+          13
+        ],
+        [
+          0,
+          620,
+          18
+        ],
+        [
+          0,
+          72,
+          196
+        ]
+      ],
+      "per_class": {
+        "Forest": {
+          "precision": NaN,
+          "recall": 0.0,
+          "ref_tiles": 14,
+          "pred_tiles": 0
+        },
+        "Built-up": {
+          "precision": 0.8946608946608947,
+          "recall": 0.9717868338557993,
+          "ref_tiles": 638,
+          "pred_tiles": 693
+        },
+        "Other": {
+          "precision": 0.8634361233480177,
+          "recall": 0.7313432835820896,
+          "ref_tiles": 268,
+          "pred_tiles": 227
+        }
+      }
+    },
+    "vs_2025": {
+      "tiles": 910,
+      "overall_agreement": 0.8824175824175824,
+      "confusion_ref_rows_pred_cols": [
+        [
+          1,
+          1,
+          12
+        ],
+        [
+          0,
+          615,
+          14
+        ],
+        [
+          0,
+          80,
+          187
+        ]
+      ],
+      "per_class": {
+        "Forest": {
+          "precision": 1.0,
+          "recall": 0.07142857142857142,
+          "ref_tiles": 14,
+          "pred_tiles": 1
+        },
+        "Built-up": {
+          "precision": 0.8836206896551724,
+          "recall": 0.9777424483306836,
+          "ref_tiles": 629,
+          "pred_tiles": 696
+        },
+        "Other": {
+          "precision": 0.8779342723004695,
+          "recall": 0.700374531835206,
+          "ref_tiles": 267,
+          "pred_tiles": 213
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,159 @@
+{
+  "region": "Amazon",
+  "checkpoint": "e5_resnet18_128",
+  "input": "jpeg",
+  "img_size": 128,
+  "years": [
+    "2020",
+    "2025"
+  ],
+  "grid_tiles": [
+    34,
+    34
+  ],
+  "tile_km2": 0.4096,
+  "valid_tiles": 1156,
+  "class_tiles": {
+    "2020": {
+      "Forest": 207,
+      "Built-up": 5,
+      "Other": 944
+    },
+    "2025": {
+      "Forest": 194,
+      "Built-up": 4,
+      "Other": 958
+    }
+  },
+  "transition_tiles_from_rows_to_cols": [
+    [
+      174,
+      1,
+      32
+    ],
+    [
+      0,
+      2,
+      3
+    ],
+    [
+      20,
+      1,
+      923
+    ]
+  ],
+  "changed_tiles": 57,
+  "area_km2": {
+    "forest_to_other": 13.5168,
+    "to_forest": 8.192,
+    "to_built_up": 0.8192,
+    "built_up_to_other": 1.2288000000000001
+  },
+  "mean_confidence": {
+    "2020": 0.967668890953064,
+    "2025": 0.9715842008590698
+  },
+  "worldcover_2021": {
+    "ref_tiles": {
+      "Forest": 354,
+      "Built-up": 0,
+      "Other": 802
+    },
+    "vs_2020": {
+      "tiles": 1156,
+      "overall_agreement": 0.8615916955017301,
+      "confusion_ref_rows_pred_cols": [
+        [
+          203,
+          0,
+          151
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          4,
+          5,
+          793
+        ]
+      ],
+      "per_class": {
+        "Forest": {
+          "precision": 0.9806763285024155,
+          "recall": 0.5734463276836158,
+          "ref_tiles": 354,
+          "pred_tiles": 207
+        },
+        "Built-up": {
+          "precision": 0.0,
+          "recall": NaN,
+          "ref_tiles": 0,
+          "pred_tiles": 5
+        },
+        "Other": {
+          "precision": 0.840042372881356,
+          "recall": 0.9887780548628429,
+          "ref_tiles": 802,
+          "pred_tiles": 944
+        }
+      }
+    },
+    "vs_2025": {
+      "tiles": 1156,
+      "overall_agreement": 0.8555363321799307,
+      "confusion_ref_rows_pred_cols": [
+        [
+          192,
+          1,
+          161
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          2,
+          3,
+          797
+        ]
+      ],
+      "per_class": {
+        "Forest": {
+          "precision": 0.9896907216494846,
+          "recall": 0.5423728813559322,
+          "ref_tiles": 354,
+          "pred_tiles": 194
+        },
+        "Built-up": {
+          "precision": 0.0,
+          "recall": NaN,
+          "ref_tiles": 0,
+          "pred_tiles": 4
+        },
+        "Other": {
+          "precision": 0.8319415448851775,
+          "recall": 0.9937655860349127,
+          "ref_tiles": 802,
+          "pred_tiles": 958
+        }
+      }
+    }
+  },
+  "hansen": {
+    "loss_years": [
+      2021,
+      2025
+    ],
+    "scene_loss_km2": 14.289599418640137,
+    "mean_loss_frac_in_forest_to_other_tiles": 0.2606607973575592,
+    "mean_loss_frac_in_stable_forest_tiles": 0.03651305288076401,
+    "mean_loss_frac_all_tiles": 0.030178822576999664,
+    "tiles_with_10pct_loss": 96,
+    "of_those_flagged_forest_to_other": 19,
+    "forest_to_other_tiles": 33,
+    "of_those_with_any_hansen_loss": 30
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "model": "resnet18",
+  "mode": "fine-tune",
+  "img_size": 64,
+  "class_weights": false,
+  "best_val_f1": 0.8929995452206075,
+  "test_accuracy": 0.9039506172839507,
+  "test_macro_f1": 0.906606394286225,
+  "per_class": {
+    "Forest": {
+      "precision": 0.8957055214723927,
+      "recall": 0.9733333333333334,
+      "f1-score": 0.9329073482428115,
+      "support": 450.0
+    },
+    "Built-up": {
+      "precision": 0.8154631655725748,
+      "recall": 0.9316666666666666,
+      "f1-score": 0.8697005056398288,
+      "support": 1200.0
+    },
+    "Other": {
+      "precision": 0.9611872146118722,
+      "recall": 0.8770833333333333,
+      "f1-score": 0.9172113289760349,
+      "support": 2400.0
+    },
+    "accuracy": 0.9039506172839507,
+    "macro avg": {
+      "precision": 0.8907853005522798,
+      "recall": 0.9273611111111112,
+      "f1-score": 0.906606394286225,
+      "support": 4050.0
+    },
+    "weighted avg": {
+      "precision": 0.9107339749180641,
+      "recall": 0.9039506172839507,
+      "f1-score": 0.9048780501282825,
+      "support": 4050.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      438,
+      3,
+      9
+    ],
+    [
+      6,
+      1118,
+      76
+    ],
+    [
+      45,
+      250,
+      2105
+    ]
+  ],
+  "trainable_params": 11178051,
+  "total_params": 11178051
+}

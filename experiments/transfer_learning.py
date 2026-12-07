@@ -44,7 +44,7 @@ import matplotlib.pyplot as plt
 
 # Same data pipeline as the baseline -> same split, same classes, fair comparison
 
-from simple_cnn import CLASS_NAMES, build_loaders, get_device, set_seed 
+from simple_cnn import CLASS_NAMES, FINE_TO_COARSE, build_loaders, get_device, set_seed 
 
 NUM_CLASSES = len(CLASS_NAMES)
 
@@ -67,7 +67,78 @@ class Wrapped(nn.Module):
         return self.backbone(x)
 
 
-def build_model(arch, pretrained, freeze, img_size):
+# ---------------------------------------------------------------------------
+# Exp 6: multispectral input from data/eurosat_rgbn.npy (B04,B03,B02,B08, same order as RGB set)
+# ---------------------------------------------------------------------------
+MS_MEAN = [0.0945, 0.1041, 0.1116, 0.2298]   # train-set stats, reflectance/10000
+MS_STD = [0.0593, 0.0394, 0.0332, 0.1120]
+
+
+class MSArray(torch.utils.data.Dataset):
+    def __init__(self, X, idx, labels, channels, augment):
+        self.X, self.idx, self.labels = X, list(idx), labels
+        self.ch, self.augment = channels, augment
+        self.mean = torch.tensor([MS_MEAN[c] for c in channels]).view(-1, 1, 1)
+        self.std = torch.tensor([MS_STD[c] for c in channels]).view(-1, 1, 1)
+
+    def __len__(self):
+        return len(self.idx)
+
+    def __getitem__(self, i):
+        j = self.idx[i]
+        x = torch.from_numpy(self.X[j][self.ch].astype(np.float32) / 10000.0)
+        x = (x - self.mean) / self.std
+        if self.augment:  # flips + 90-degree turns (no black corners)
+            if torch.rand(1) < 0.5: x = x.flip(-1)
+            if torch.rand(1) < 0.5: x = x.flip(-2)
+            x = torch.rot90(x, int(torch.randint(0, 4, (1,))), dims=(-2, -1))
+        return x, self.labels[j]
+
+
+def build_ms_loaders(args, bands):
+    from torch.utils.data import DataLoader
+    X = np.load(args.ms_array, mmap_mode="r")
+    with open(args.ms_array.replace(".npy", "_index.json")) as f:
+        files = json.load(f)["files"]
+    labels = [FINE_TO_COARSE[fp.split("/")[0]] for fp in files]
+    with open(args.split) as f:
+        split = json.load(f)
+    train_idx = list(split["train"])
+    if args.limit_per_class:
+        rng = np.random.RandomState(args.seed); rng.shuffle(train_idx)
+        seen, kept = {c: 0 for c in range(NUM_CLASSES)}, []
+        for i in train_idx:
+            if seen[labels[i]] < args.limit_per_class:
+                kept.append(i); seen[labels[i]] += 1
+        train_idx = kept
+    ch = [0, 1, 2] if bands == "rgb" else [0, 1, 2, 3]
+    counts = np.bincount([labels[i] for i in train_idx], minlength=NUM_CLASSES)
+    print(f"Multispectral input ({bands}, {len(ch)} channels). Train counts:", counts.tolist())
+    kw = dict(batch_size=args.batch_size, num_workers=args.workers)
+    return (DataLoader(MSArray(X, train_idx, labels, ch, not args.no_augment), shuffle=True, **kw),
+            DataLoader(MSArray(X, split["val"], labels, ch, False), shuffle=False, **kw),
+            DataLoader(MSArray(X, split["test"], labels, ch, False), shuffle=False, **kw),
+            counts)
+
+
+def adapt_first_conv(m, arch, in_ch):
+    """Swap the first conv for an in_ch-channel one; keep pretrained RGB filters,
+    initialise the NIR filter as the mean of the RGB filters."""
+    if in_ch == 3:
+        return
+    parent, name = (m, "conv1") if arch.startswith("resnet") else (m.features[0], "0")
+    old = getattr(parent, name)
+    new = nn.Conv2d(in_ch, old.out_channels, old.kernel_size, old.stride,
+                    old.padding, bias=old.bias is not None)
+    with torch.no_grad():
+        new.weight[:, :3] = old.weight
+        new.weight[:, 3:] = old.weight.mean(dim=1, keepdim=True)
+        if old.bias is not None:
+            new.bias.copy_(old.bias)
+    setattr(parent, name, new)
+
+
+def build_model(arch, pretrained, freeze, img_size, in_ch=3):
     if arch == "resnet50":
         m = models.resnet50(weights="IMAGENET1K_V2" if pretrained else None)
         m.fc = nn.Linear(m.fc.in_features, NUM_CLASSES)
@@ -82,6 +153,8 @@ def build_model(arch, pretrained, freeze, img_size):
         head = m.classifier[1]
     else:
         raise ValueError(f"Unknown arch: {arch}")
+
+    adapt_first_conv(m, arch, in_ch)
 
     if freeze:  # linear probe: only the new head trains
         for p in m.parameters():
@@ -162,6 +235,11 @@ def main():
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--workers", type=int, default=0)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--no-augment", action="store_true", help="Exp 7: disable train augmentation")
+    p.add_argument("--bands", default="jpeg", choices=["jpeg", "rgb", "rgbn"],
+                   help="Exp 6: jpeg = EuroSAT RGB JPEGs; rgb/rgbn = multispectral array")
+    p.add_argument("--ms-array", default="data/eurosat_rgbn.npy")
+    p.add_argument("--limit-per-class", type=int, default=None, help="Exp 8: cap train images per class")
     # data flags (same as simple_cnn.py)
     p.add_argument("--download", action="store_true")
     p.add_argument("--root", default="data")
@@ -186,10 +264,15 @@ def main():
     data_args = SimpleNamespace(download=args.download, root=args.root,
                                 data_dir=args.data_dir, split=args.split, out=args.out,
                                 seed=args.seed, batch_size=args.batch_size,
-                                workers=args.workers)
-    train_loader, val_loader, test_loader, counts = build_loaders(data_args)
+                                workers=args.workers, no_augment=args.no_augment,
+                                limit_per_class=args.limit_per_class)
+    if args.bands == "jpeg":
+        train_loader, val_loader, test_loader, counts = build_loaders(data_args)
+    else:
+        train_loader, val_loader, test_loader, counts = build_ms_loaders(args, args.bands)
+    in_ch = 4 if args.bands == "rgbn" else 3
 
-    model = build_model(args.arch, args.pretrained, args.freeze, args.img_size).to(device)
+    model = build_model(args.arch, args.pretrained, args.freeze, args.img_size, in_ch).to(device)
     n_total = sum(p.numel() for p in model.parameters())
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     mode = "linear probe" if args.freeze else ("fine-tune" if args.pretrained else "from scratch")
