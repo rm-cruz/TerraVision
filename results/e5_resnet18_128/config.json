@@ -1,0 +1,23 @@
+{
+  "arch": "resnet18",
+  "pretrained": true,
+  "scratch": false,
+  "freeze": false,
+  "img_size": 128,
+  "class_weights": false,
+  "epochs": 30,
+  "patience": 7,
+  "lr": null,
+  "batch_size": 64,
+  "workers": 0,
+  "seed": 42,
+  "no_augment": false,
+  "limit_per_class": null,
+  "download": false,
+  "root": "data",
+  "data_dir": "data/EuroSAT/2750",
+  "split": "results/simple_cnn/split.json",
+  "out": "results/e5_resnet18_128",
+  "lr_used": 0.0001,
+  "device": "mps"
+}
