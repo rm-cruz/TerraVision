@@ -5,10 +5,10 @@ The UI only reads files; it never changes the experiment code or its outputs.
 Two kinds of checkpoint exist in this repo:
 
 1. ``results/<run>/best_model.pt`` -- a bare ``state_dict`` saved by
-   ``simple_cnn.py`` (SimpleCNN) or ``experiments/transfer_learning.py``
-   (ResNet / EfficientNet wrapped in ``Wrapped``). These carry no metadata, so
-   the architecture is read from the weight names, and preprocessing uses the
-   constants from ``simple_cnn.py`` (copied below -- keep them in sync).
+   ``experiments/simple_cnn.py`` (SimpleCNN) or ``experiments/transfer_learning.py``
+   (ResNet / EfficientNet wrapped in ``Wrapped``). The architecture is read from
+   the weight names; input size and bands come from ``results/<run>/config.json``;
+   normalisation constants are copied below from the experiment scripts.
 2. ``runs/<run>/best.pt`` -- a self-contained checkpoint saved by ``train.py``
    (the ``satclass`` pipeline), loaded with ``satclass.models.load_checkpoint``.
 """
@@ -32,7 +32,7 @@ if str(ROOT) not in sys.path:
 
 from satclass.scene import classify_scene  # noqa: E402
 
-# ---- copied from simple_cnn.py (do not import it: it moves between branches) ----
+# ---- copied from experiments/simple_cnn.py and experiments/transfer_learning.py ----
 CLASS_NAMES = ["Forest", "Built-up", "Other"]
 GROUPS = {
     "Forest": ["Forest"],
@@ -43,6 +43,33 @@ GROUPS = {
 FINE_TO_COARSE = {fine: coarse for coarse, fines in GROUPS.items() for fine in fines}
 MEAN = [0.3444, 0.3803, 0.4078]
 STD = [0.2037, 0.1366, 0.1148]
+MS_MEAN = [0.0945, 0.1041, 0.1116, 0.2298]   # multispectral (E6), reflectance = DN / 10000
+MS_STD = [0.0593, 0.0394, 0.0332, 0.1120]
+# EuroSAT RGB JPEGs are reflectance * 10000 scaled 0..2750 -> 0..255 (see experiments/change_detection.py),
+# so a JPEG pixel in [0, 1] corresponds to reflectance pixel * 0.275.
+JPEG_TO_REFLECTANCE = 2750.0 / 10000.0
+
+DEFAULT_RUN = "e5_resnet18_128"   # best model per PR #3 (ResNet-18, 128 px input)
+
+# Which results/ runs belong to which experiment (from the README plan and run_*.sh scripts).
+EXPERIMENTS = [
+    ("E1", "Baseline: how well does a small CNN trained from scratch do?",
+     ["simple_cnn", "simple_cnn_weighted"]),
+    ("E2", "Does ImageNet transfer learning help?",
+     ["resnet50_scratch", "resnet50_pretrained"]),
+    ("E3", "Fine-tune everything vs. train only the head (linear probe)",
+     ["resnet50_probe", "resnet50_pretrained"]),
+    ("E4", "Architecture comparison (all ImageNet-pretrained, 64 px)",
+     ["resnet18_pretrained", "resnet50_pretrained", "efficientnet_b0_pretrained"]),
+    ("E5", "Does input resolution matter? ResNet-18 at 64 px vs 128 px",
+     ["resnet18_pretrained", "e5_resnet18_128"]),
+    ("E6", "Does near-infrared help? RGB vs RGB+NIR from the multispectral data",
+     ["e6_resnet18_ms_rgb", "e6_resnet18_ms_rgbn"]),
+    ("E7", "Effect of augmentation and class weighting (SimpleCNN)",
+     ["simple_cnn", "e7_simple_cnn_noaug", "simple_cnn_weighted"]),
+    ("E8", "Data efficiency: ResNet-18 with 100 / 500 / 1000 / all training images per class",
+     ["e8_resnet18_n100", "e8_resnet18_n500", "e8_resnet18_n1000", "resnet18_pretrained"]),
+]
 
 CLASS_COLORS = {"Forest": "#1b7837", "Built-up": "#d73027", "Urban": "#d73027", "Other": "#bdbdbd"}
 
@@ -106,16 +133,17 @@ def _backbone(arch: str, num_classes: int) -> nn.Module:
     return m
 
 
-def guess_arch(state: dict) -> tuple[str, int]:
-    """Return (architecture, number of classes) from the weight names alone."""
+def guess_arch(state: dict) -> tuple[str, int, int]:
+    """Return (architecture, number of classes, input channels) from the weights alone."""
     if "backbone.fc.weight" in state:
         w = state["backbone.fc.weight"]
         arch = "resnet50" if w.shape[1] == 2048 else "resnet18"
-        return arch, w.shape[0]
+        return arch, w.shape[0], state["backbone.conv1.weight"].shape[1]
     if "backbone.classifier.1.weight" in state:
-        return "efficientnet_b0", state["backbone.classifier.1.weight"].shape[0]
+        return ("efficientnet_b0", state["backbone.classifier.1.weight"].shape[0],
+                state["backbone.features.0.0.weight"].shape[1])
     if "classifier.2.weight" in state and "features.0.0.weight" in state:
-        return "simplecnn", state["classifier.2.weight"].shape[0]
+        return "simplecnn", state["classifier.2.weight"].shape[0], state["features.0.0.weight"].shape[1]
     raise ValueError("Unrecognised checkpoint: not a SimpleCNN or Wrapped backbone state_dict")
 
 
@@ -140,6 +168,16 @@ class ModelEntry:
         if model and model != "?":
             bits.append(f"({model}{', ' + mode if mode else ''})")
         return " ".join(bits)
+
+    @property
+    def bands(self) -> str:
+        """jpeg (EuroSAT RGB JPEGs), rgb or rgbn (multispectral array, E6)."""
+        return self.config.get("bands", "jpeg")
+
+    @property
+    def rgb_ok(self) -> bool:
+        """Can this model classify ordinary RGB images? (RGB+NIR models need a 4th band.)"""
+        return self.bands != "rgbn"
 
     @property
     def test_accuracy(self):
@@ -187,6 +225,8 @@ class LoadedModel:
     img_size: int          # size tiles are resized to before the network
     arch: str
     device: torch.device
+    net_size: int = 64     # size the network actually sees (Wrapped upsamples, e.g. to 128)
+    bands: str = "jpeg"
 
     @property
     def ckpt_info(self) -> dict:
@@ -216,15 +256,28 @@ def load_entry(entry: ModelEntry, device: torch.device | None = None) -> LoadedM
                            ckpt["img_size"], ckpt["config"]["model"]["name"], device)
 
     state = torch.load(entry.checkpoint, map_location="cpu", weights_only=True)
-    arch, n_classes = guess_arch(state)
+    arch, n_classes, in_ch = guess_arch(state)
+    if in_ch != 3 or not entry.rgb_ok:
+        raise ValueError(f"{entry.name} is an RGB+NIR model ({in_ch} bands), so it can't classify "
+                         "ordinary RGB images. Pick an RGB model.")
+    net_size = entry.config.get("img_size", 64) or 64
     if arch == "simplecnn":
         model = SimpleCNN(num_classes=n_classes)
+        net_size = 64
     else:
-        model = Wrapped(_backbone(arch, n_classes), entry.config.get("img_size", 64))
+        backbone = _backbone(arch, n_classes)
+        model = Wrapped(backbone, net_size)
     model.load_state_dict(state)
     names = CLASS_NAMES if n_classes == 3 else [f"class {i}" for i in range(n_classes)]
-    # Tiles always enter at 64 px; Wrapped upsamples internally like in training.
-    return LoadedModel(model.to(device).eval(), names, MEAN, STD, 64, arch, device)
+    if entry.bands == "rgb":
+        # Trained on reflectance with multispectral stats. Images here are JPEG-like [0, 1], so fold
+        # the JPEG -> reflectance factor into the normalisation: (s*x - m) / sd == (x - m/s) / (sd/s).
+        k = JPEG_TO_REFLECTANCE
+        mean, std = [m / k for m in MS_MEAN[:3]], [sd / k for sd in MS_STD[:3]]
+    else:
+        mean, std = MEAN, STD
+    # Tiles always enter at 64 px; Wrapped upsamples internally exactly like in training.
+    return LoadedModel(model.to(device).eval(), names, mean, std, 64, arch, device, net_size, entry.bands)
 
 
 def image_to_tensor(img: Image.Image) -> torch.Tensor:
@@ -277,3 +330,39 @@ def list_samples(root: Path = ROOT, test_only: bool = True) -> dict[str, list[Pa
             keep = {flat[i] for i in test}
             by_class = {c: [p for p in ps if p in keep] for c, ps in by_class.items()}
     return by_class
+
+
+# --------------------------------------------------------------------------- #
+# E9 change-detection outputs (reports/e9/<Region>_<run>/change_summary.json)
+# --------------------------------------------------------------------------- #
+@dataclass
+class E9Report:
+    region: str
+    run: str
+    folder: Path
+    summary: dict
+
+    @property
+    def label(self) -> str:
+        return f"{self.region} ({self.run})"
+
+
+def discover_e9(root: Path = ROOT) -> list[E9Report]:
+    out = []
+    for f in sorted((root / "reports" / "e9").glob("*/change_summary.json")):
+        s = _read_json(f)
+        if s:
+            out.append(E9Report(s.get("region", f.parent.name), s.get("checkpoint", ""), f.parent, s))
+    # Amazon first, best model first
+    out.sort(key=lambda r: (r.region != "Amazon", r.run != DEFAULT_RUN, r.region, r.run))
+    return out
+
+
+# Scene files for a live E9 re-run, as passed in run_e9.sh
+E9_SCENES = {
+    "Amazon": dict(before="data/scenes/Amazon_2020_RGB.tif", after="data/scenes/Amazon_2025_RGB.tif",
+                   worldcover="data/scenes/Amazon_WorldCover_2021.tif",
+                   hansen="data/scenes/Amazon_Hansen_2025.tif", loss_years=(21, 25)),
+    "InlandEmpire": dict(before="data/scenes/Inland_2020_RGB.tif", after="data/scenes/Inland_2025_RGB.tif",
+                         worldcover="data/scenes/Inland_WorldCover_2021.tif", hansen=None, loss_years=(21, 25)),
+}

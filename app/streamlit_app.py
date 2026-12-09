@@ -1,12 +1,14 @@
 """TerraVision demo dashboard.
 
+Run from the repo root:
     pip install -r app/requirements.txt
     streamlit run app/streamlit_app.py
 
 Tabs:
   1. Classify a tile   -- upload a satellite patch (or pick a EuroSAT sample) and see the prediction
-  2. Detect change     -- before/after scenes -> class maps, change map, km^2 statistics
-  3. Experiments       -- every run in results/ compared side by side (picks up new runs automatically)
+  2. Detect change     -- E9 results on real Sentinel-2 scenes (reports/e9), a live E9 re-run when the
+                          scenes are on this computer, or a simulated demo / your own images
+  3. Experiments       -- E1-E9, read from results/ and reports/e9
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import pandas as pd
 import streamlit as st
 from PIL import Image
 
+import e9_live
 import terra_models as tm
 
 st.set_page_config(page_title="TerraVision", layout="wide")
@@ -39,6 +42,11 @@ def get_entries():
 def get_model(run_dir: str):
     entry = next(e for e in tm.discover() if str(e.run_dir) == run_dir)
     return tm.load_entry(entry)
+
+
+@st.cache_data(ttl=30)
+def get_e9():
+    return tm.discover_e9()
 
 
 @st.cache_data
@@ -90,7 +98,7 @@ def prob_chart(probs: np.ndarray, names: list[str]):
 # Sidebar: model picker
 # --------------------------------------------------------------------------- #
 entries = get_entries()
-loadable = [e for e in entries if e.checkpoint is not None]
+loadable = [e for e in entries if e.checkpoint is not None and e.rgb_ok]
 
 st.sidebar.title("TerraVision")
 st.sidebar.caption("Land-cover classification and change detection on Sentinel-2 imagery · "
@@ -98,11 +106,16 @@ st.sidebar.caption("Land-cover classification and change detection on Sentinel-2
 
 lm = None
 if loadable:
-    best = max(loadable, key=lambda e: e.test_macro_f1 or 0)
+    preferred = [e for e in loadable if e.name == tm.DEFAULT_RUN]
+    best = preferred[0] if preferred else max(loadable, key=lambda e: e.test_macro_f1 or 0)
     labels = [e.label for e in loadable]
     choice = st.sidebar.selectbox("Model", labels, index=loadable.index(best),
-                                  help="Every results/<run>/best_model.pt and runs/<run>/best.pt found. "
-                                       "Defaults to the best test macro-F1.")
+                                  help=f"Every RGB model with weights in results/<run>/best_model.pt. "
+                                       f"Defaults to {tm.DEFAULT_RUN} (the final model), or the best "
+                                       "test macro-F1 if its weights aren't here.")
+    if not preferred:
+        st.sidebar.caption(f"The final model's weights (`results/{tm.DEFAULT_RUN}/best_model.pt`) "
+                           "aren't on this computer, so the best available model is used instead.")
     entry = loadable[labels.index(choice)]
     try:
         with st.spinner(f"Loading {entry.name}…"):
@@ -118,12 +131,12 @@ if loadable:
             scores.append(f"macro-F1 **{m['test_macro_f1']:.2%}**")
         if scores:
             st.sidebar.markdown(" · ".join(scores))
-        st.sidebar.caption(f"Architecture: {lm.arch} · device: {lm.device}")
+        st.sidebar.caption(f"Architecture: {lm.arch} · input {lm.net_size} px · device: {lm.device}")
 else:
     st.sidebar.warning(
-        "No trained weights found. Copy a `best_model.pt` into its `results/<run>/` folder "
-        "(they're git-ignored, so get them from whoever trained the model). "
-        "The Experiments tab still works without them.")
+        f"No trained weights found. Copy `best_model.pt` into `results/{tm.DEFAULT_RUN}/` "
+        "(checkpoints are git-ignored, so ask whoever trained the model). "
+        "The E9 results and the Experiments tab still work without them.")
 
 if st.sidebar.button("Rescan for models"):
     get_entries.clear()
@@ -164,7 +177,7 @@ with tab_classify:
         c1, c2, c3 = st.columns([2, 1, 1])
         fine = c1.selectbox("EuroSAT class", ["Random"] + list(samples))
         n = c2.number_input("How many", 1, 12, 6)
-        if c3.button("🎲 New samples", width="stretch") or "pick" not in st.session_state \
+        if c3.button("New samples", width="stretch") or "pick" not in st.session_state \
                 or st.session_state.get("pick_key") != (fine, n):
             pool = [p for c, ps in samples.items() for p in ps] if fine == "Random" else samples[fine]
             st.session_state.pick = random.sample(pool, min(n, len(pool)))
@@ -186,7 +199,7 @@ with tab_classify:
                     n_known += 1
                     ok = truth == pred
                     n_right += ok
-                    verdict = f" · true: {truth} {'✅' if ok else '❌'}"
+                    verdict = f" · true: {truth} ({'correct' if ok else 'wrong'})"
                 st.markdown(f"**{pred}** ({probs[k]:.1%}){verdict}")
                 prob_chart(probs, lm.class_names)
                 st.caption(name)
@@ -223,17 +236,148 @@ def simulate_scene(samples: dict, grid: int, seed: int):
     return render(before), render(after), before, after
 
 
+def e9_headline(summary: dict):
+    """The numbers quoted in the presentation, straight from change_summary.json."""
+    names = tm.CLASS_NAMES
+    years = summary.get("years", ["2020", "2025"])
+    trans = np.array(summary["transition_tiles_from_rows_to_cols"])
+    valid = summary["valid_tiles"]
+    km2 = summary["tile_km2"]
+    f2o = int(trans[0, 1:].sum())
+    to_bu = int(trans[0, 1] + trans[2, 1])
+    h = summary.get("hansen")
+    wc = summary.get("worldcover_2021")
+
+    c = st.columns(4)
+    c[0].metric(f"Tiles analysed ({km2:.2f} km² each)", f"{valid:,}")
+    c[1].metric(f"Forest to Other ({f2o} tiles)", f"{summary['area_km2']['forest_to_other']:.1f} km²")
+    c[2].metric(f"New built-up ({to_bu} tiles)", f"{summary['area_km2']['to_built_up']:.1f} km²")
+    c[3].metric(f"Any class change ({summary['changed_tiles']} tiles)",
+                f"{summary['changed_tiles'] / valid:.1%}")
+
+    if h:
+        st.markdown(
+            f"**Checked against Hansen Global Forest Change ({h['loss_years'][0]} to {h['loss_years'][1]}):** "
+            f"Hansen records {h['scene_loss_km2']:.1f} km² of forest loss in this scene; the model flagged "
+            f"{summary['area_km2']['forest_to_other']:.1f} km² as Forest to Other. "
+            f"{h['of_those_with_any_hansen_loss']} of the {h['forest_to_other_tiles']} flagged tiles contain "
+            f"Hansen-recorded loss."
+            + (f" Flagged tiles lost {h['mean_loss_frac_in_forest_to_other_tiles']:.0%} of their area on average, "
+               f"vs. {h['mean_loss_frac_in_stable_forest_tiles']:.1%} for tiles that stayed Forest."
+               if h.get("mean_loss_frac_in_forest_to_other_tiles") is not None
+               and h.get("mean_loss_frac_in_stable_forest_tiles") is not None else ""))
+    if wc:
+        a0, a1 = wc.get(f"vs_{years[0]}", {}), wc.get(f"vs_{years[1]}", {})
+        if a0 and a1:
+            st.markdown(f"**Agreement with ESA WorldCover 2021** (majority class per tile): "
+                        f"{a0['overall_agreement']:.1%} for {years[0]}, {a1['overall_agreement']:.1%} "
+                        f"for {years[1]}.")
+
+    c1, c2 = st.columns(2)
+    ct = summary["class_tiles"]
+    share = pd.DataFrame({
+        f"{years[0]} tiles": [ct[years[0]][n] for n in names],
+        f"{years[1]} tiles": [ct[years[1]][n] for n in names],
+    }, index=names)
+    share[f"{years[0]} km²"] = (share[f"{years[0]} tiles"] * km2).round(1)
+    share[f"{years[1]} km²"] = (share[f"{years[1]} tiles"] * km2).round(1)
+    c1.markdown("**Land cover by year**")
+    c1.dataframe(share, width="stretch")
+    c2.markdown(f"**Transitions (tiles; rows = {years[0]}, columns = {years[1]})**")
+    c2.dataframe(pd.DataFrame(trans, index=names, columns=names), width="stretch")
+    mc = summary.get("mean_confidence", {})
+    if mc:
+        st.caption(f"Model: {summary.get('checkpoint')} ({summary.get('img_size')} px input). Mean confidence: "
+                   + ", ".join(f"{y} {v:.1%}" for y, v in mc.items()) + ".")
+
+
+def e9_maps(lb: np.ndarray, la: np.ndarray, rgb_b: np.ndarray, rgb_a: np.ndarray, years):
+    names = tm.CLASS_NAMES
+    alpha = st.slider("Overlay opacity", 0.0, 1.0, 0.45, 0.05, key="e9_alpha")
+    legend(names)
+    rows, cols_ = lb.shape
+    crop = (0, 0, cols_ * TILE, rows * TILE)
+    bimg, aimg = Image.fromarray(rgb_b).crop(crop), Image.fromarray(rgb_a).crop(crop)
+
+    def colors(lbl):
+        rgb = class_map_to_rgb(np.where(lbl < 0, 0, lbl), names)
+        rgb[lbl < 0] = 255
+        return rgb
+
+    change = np.full((rows, cols_, 3), 240, dtype=np.uint8)
+    valid = (lb >= 0) & (la >= 0)
+    change[valid & (lb != la)] = (253, 174, 97)
+    change[valid & (lb == 0) & (la != 0)] = (123, 50, 148)
+    change[valid & (lb != 1) & (la == 1)] = (215, 48, 39)
+    c1, c2, c3 = st.columns(3)
+    c1.image(overlay(bimg, colors(lb), alpha), caption=years[0], width="stretch")
+    c2.image(overlay(aimg, colors(la), alpha), caption=years[1], width="stretch")
+    c3.image(overlay(aimg, change, 0.6), caption="Change", width="stretch")
+    st.markdown("<span style='color:#7b3294'>&#9632;</span> forest loss &nbsp; "
+                "<span style='color:#d73027'>&#9632;</span> new built-up &nbsp; "
+                "<span style='color:#fdae61'>&#9632;</span> other change", unsafe_allow_html=True)
+
+
 with tab_change:
     st.subheader("How did this area change?")
-    st.caption("Each scene is cut into 64×64 px tiles, every tile is classified, and the two class maps "
-               "are compared. At Sentinel-2's 10 m resolution one tile is "
-               f"{TILE_KM2:.2f} km².")
-    mode = st.radio("Scenes", ["Simulated demo (EuroSAT tiles)", "Upload before / after"],
-                    horizontal=True, label_visibility="collapsed",
-                    index=0 if samples else 1)
+    st.caption("Each scene is cut into 64×64 px tiles (640 m × 640 m at Sentinel-2's 10 m resolution), "
+               "every tile is classified for both dates, and the two class maps are compared.")
+    e9_reports = get_e9()
+    mode_opts = (["E9 results (real Sentinel-2 scenes)"] if e9_reports else []) + \
+        ["Re-run E9 live", "Simulated demo (EuroSAT tiles)", "Upload before / after"]
+    mode = st.radio("Scenes", mode_opts, horizontal=True, label_visibility="collapsed")
+
+    if mode.startswith("E9 results"):
+        rep_labels = [r.label for r in e9_reports]
+        pick_r = st.selectbox("Region and model", rep_labels,
+                              help="Each folder in reports/e9, written by experiments/change_detection.py "
+                                   "(run_e9.sh).")
+        r = e9_reports[rep_labels.index(pick_r)]
+        e9_headline(r.summary)
+        fig = r.folder / "change_maps.png"
+        if fig.exists():
+            st.image(str(fig), caption=f"reports/e9/{r.folder.name}/change_maps.png", width="stretch")
+        st.caption("Read from the saved E9 outputs, so these are exactly the numbers in the report. "
+                   "To recompute them here, use Re-run E9 live.")
+
+    elif mode.startswith("Re-run"):
+        e9_runs = [e for e in entries if e.checkpoint is not None and e.rgb_ok and e.kind == "results"
+                   and (e.run_dir / "config.json").exists()]
+        regions = [k for k, spec in tm.E9_SCENES.items() if e9_live.scenes_available(spec)]
+        if not e9_runs:
+            st.info(f"Needs a checkpoint, e.g. `results/{tm.DEFAULT_RUN}/best_model.pt` "
+                    "(git-ignored; ask whoever trained it).")
+        elif not regions:
+            st.info("Needs the E9 scene GeoTIFFs in `data/scenes/` (git-ignored; the same files `run_e9.sh` "
+                    "uses, e.g. `Amazon_2020_RGB.tif` and `Amazon_2025_RGB.tif`).")
+        else:
+            c1, c2 = st.columns(2)
+            region = c1.selectbox("Region", regions)
+            names_r = [e.name for e in e9_runs]
+            default_i = names_r.index(tm.DEFAULT_RUN) if tm.DEFAULT_RUN in names_r else 0
+            run_name = c2.selectbox("Model", names_r, index=default_i)
+            if st.button("Run change detection", type="primary"):
+                run_dir = next(e.run_dir for e in e9_runs if e.name == run_name)
+                try:
+                    with st.spinner("Classifying both scenes…"):
+                        st.session_state.e9_live = e9_live.run(run_dir, region, tm.E9_SCENES[region])
+                except Exception as exc:  # noqa: BLE001
+                    st.error(f"E9 run failed: {exc}")
+            res = st.session_state.get("e9_live")
+            if res and res["summary"]["region"] == region and res["summary"]["checkpoint"] == run_name:
+                e9_maps(*res["labels"], *res["rgb"], res["summary"]["years"])
+                e9_headline(res["summary"])
+                saved = next((r for r in e9_reports if r.region == region and r.run == run_name), None)
+                if saved:
+                    same = (saved.summary["transition_tiles_from_rows_to_cols"]
+                            == res["summary"]["transition_tiles_from_rows_to_cols"])
+                    st.caption("Matches the saved reports/e9 result." if same else
+                               "Differs from the saved reports/e9 result: check the checkpoint and scenes.")
 
     before_img = after_img = truth_b = truth_a = None
-    if mode.startswith("Upload"):
+    if mode.startswith(("E9", "Re-run")):
+        pass
+    elif mode.startswith("Upload"):
         c1, c2 = st.columns(2)
         fb = c1.file_uploader("Before", type=["png", "jpg", "jpeg", "tif", "tiff"], key="before")
         fa = c2.file_uploader("After", type=["png", "jpg", "jpeg", "tif", "tiff"], key="after")
@@ -248,7 +392,7 @@ with tab_change:
         grid = c1.slider("Scene size (tiles per side)", 6, 16, 10)
         seed = c2.number_input("Random seed", 0, 9999, 7)
         before_img, after_img, truth_b, truth_a = simulate_scene(samples, grid, int(seed))
-        st.caption("⚠️ Simulated: stitched from EuroSAT held-out test tiles with a made-up forest-loss and "
+        st.caption("Simulated: stitched from EuroSAT held-out test tiles with a made-up forest-loss and "
                    "town-growth pattern, so the true answer is known. Real scenes come from Experiment 9.")
 
     if before_img is not None and need_model():
@@ -332,60 +476,162 @@ with tab_change:
 # --------------------------------------------------------------------------- #
 # Tab 3: experiments
 # --------------------------------------------------------------------------- #
+def describe(e) -> str:
+    """Short human description of a run from its metrics/config."""
+    m, c = e.metrics, e.config
+    model = m.get("model", "")
+    bits = ["SimpleCNN" if model.startswith("SimpleCNN") else model]
+    mode = m.get("mode")
+    if mode:
+        bits.append(mode)
+    elif model.startswith("SimpleCNN"):
+        bits.append("from scratch")
+    size = m.get("img_size") or c.get("img_size")
+    if size:
+        bits.append(f"{size} px")
+    bands = c.get("bands")
+    if bands == "rgb":
+        bits.append("multispectral RGB")
+    elif bands == "rgbn":
+        bits.append("multispectral RGB+NIR")
+    limit = c.get("limit_per_class") or m.get("config", {}).get("limit_per_class")
+    if limit:
+        bits.append(f"{limit} train images/class")
+    cw = m.get("class_weights", m.get("config", {}).get("class_weights"))
+    if cw:
+        bits.append("class-weighted loss")
+    if c.get("no_augment") or m.get("config", {}).get("no_augment") or e.name.endswith("noaug"):
+        bits.append("no augmentation")
+    return ", ".join(b for b in bits if b)
+
+
+def runs_table(runs) -> pd.DataFrame:
+    rows = []
+    for e in runs:
+        m = e.metrics
+        pc = m.get("per_class", {})
+        row = {"run": e.name, "setup": describe(e),
+               "test acc": m.get("test_accuracy"), "test macro-F1": m.get("test_macro_f1"),
+               "best val F1": m.get("best_val_macro_f1", m.get("best_val_f1"))}
+        for cname in tm.CLASS_NAMES:
+            if cname in pc:
+                row[f"F1 {cname}"] = pc[cname].get("f1-score")
+        params = m.get("trainable_params", m.get("params"))
+        row["trainable params"] = f"{params:,}" if isinstance(params, int) else ""
+        row["weights here"] = "yes" if e.checkpoint else "no"
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def show_runs_table(df: pd.DataFrame, highlight: bool = True):
+    pct_cols = [c for c in df.columns if c.startswith(("test", "best", "F1"))]
+    sty = df.style.format({c: "{:.2%}" for c in pct_cols}, na_rep="")
+    if highlight and len(df) > 1:
+        sty = sty.highlight_max(subset=["test macro-F1"], color="#d9f0d3")
+    st.dataframe(sty, width="stretch", hide_index=True)
+
+
+def dot_chart(df: pd.DataFrame):
+    long = df.melt(id_vars="run", value_vars=["test acc", "test macro-F1"], var_name="metric").dropna()
+    lo = max(0.0, float(long["value"].min()) - 0.01)
+    st.vega_lite_chart(long, {
+        "mark": {"type": "point", "filled": True, "size": 110, "opacity": 1},
+        "encoding": {
+            "y": {"field": "run", "type": "nominal", "sort": list(df["run"]), "title": None},
+            "x": {"field": "value", "type": "quantitative", "scale": {"domain": [lo, 1], "nice": False},
+                  "axis": {"format": ".1%", "tickCount": 6}, "title": None},
+            "color": {"field": "metric", "type": "nominal",
+                      "scale": {"range": ["#4c78a8", "#f58518"]}, "legend": {"orient": "top", "title": None}},
+            "shape": {"field": "metric", "type": "nominal", "legend": None},
+            "tooltip": [{"field": "run"}, {"field": "metric"}, {"field": "value", "format": ".2%"}],
+        },
+        "height": {"step": 34},
+    }, width="stretch")
+    st.caption("The axis starts just below the lowest score so small gaps are visible.")
+
+
+def show_figures(runs, key: str):
+    with_figs = [e for e in runs if (e.run_dir / "curves.png").exists()
+                 or (e.run_dir / "confusion_matrix.png").exists()]
+    if not with_figs:
+        return
+    pick = st.selectbox("Show figures for", [e.name for e in with_figs], key=key)
+    e = next(x for x in with_figs if x.name == pick)
+    c1, c2 = st.columns(2)
+    for col, fname, cap in [(c1, "curves.png", "Training curves"),
+                            (c2, "confusion_matrix.png", "Test confusion matrix")]:
+        p = e.run_dir / fname
+        if p.exists():
+            col.image(str(p), caption=f"{e.name}: {cap}", width="stretch")
+
+
 with tab_exp:
     st.subheader("Experiment results")
-    st.caption("Read from `results/<run>/test_metrics.json` (and `runs/`). New runs appear here after "
-               "**Rescan for models**. All runs share the same 70/15/15 split (test set: 4,050 tiles).")
-    with_metrics = [e for e in entries if e.metrics.get("test_accuracy") is not None]
-    if not with_metrics:
-        st.info("No `test_metrics.json` files found yet.")
+    st.caption("Read from `results/<run>/test_metrics.json` and `reports/e9/`. Every classifier is tested on "
+               "the same held-out split (4,050 tiles). New runs appear after Rescan for models.")
+    by_name = {e.name: e for e in entries if e.metrics.get("test_accuracy") is not None}
+    e9_reports = get_e9()
+
+    final = by_name.get(tm.DEFAULT_RUN)
+    if final:
+        st.markdown(f"**Final model: {tm.DEFAULT_RUN}** ({describe(final)}): test accuracy "
+                    f"**{final.test_accuracy:.2%}**, macro-F1 **{final.test_macro_f1:.2%}**.")
+
+    exp_ids = [x[0] for x in tm.EXPERIMENTS] + ["E9", "All runs"]
+    exp_labels = {x[0]: f"{x[0]}: {x[1]}" for x in tm.EXPERIMENTS}
+    exp_labels["E9"] = "E9: Real-world change detection (Amazon, Inland Empire)"
+    exp_labels["All runs"] = "All runs"
+    choice = st.radio("Experiment", exp_ids, horizontal=True, format_func=lambda k: k)
+    st.markdown(f"#### {exp_labels[choice]}")
+
+    if choice == "All runs":
+        if not by_name:
+            st.info("No `test_metrics.json` files found yet.")
+        else:
+            df = runs_table(by_name.values()).sort_values("test macro-F1", ascending=False)
+            show_runs_table(df)
+            dot_chart(df)
+            show_figures(list(by_name.values()), key="fig_all")
+
+    elif choice == "E9":
+        if not e9_reports:
+            st.info("No E9 outputs found in `reports/e9/`.")
+        else:
+            rows = []
+            for r in e9_reports:
+                s_ = r.summary
+                trans = np.array(s_["transition_tiles_from_rows_to_cols"])
+                h = s_.get("hansen") or {}
+                wc = s_.get("worldcover_2021") or {}
+                yrs = s_.get("years", ["2020", "2025"])
+                rows.append({
+                    "region": r.region, "model": r.run, "tiles": s_["valid_tiles"],
+                    "Forest to Other (tiles)": int(trans[0, 1:].sum()),
+                    "Forest to Other (km²)": round(s_["area_km2"]["forest_to_other"], 1),
+                    "new built-up (km²)": round(s_["area_km2"]["to_built_up"], 1),
+                    "Hansen loss (km²)": round(h["scene_loss_km2"], 1) if h else None,
+                    "flagged tiles with Hansen loss": (f"{h['of_those_with_any_hansen_loss']} of "
+                                                       f"{h['forest_to_other_tiles']}") if h else "",
+                    f"WorldCover agreement {yrs[1]}": wc.get(f"vs_{yrs[1]}", {}).get("overall_agreement"),
+                })
+            df9 = pd.DataFrame(rows)
+            st.dataframe(df9.style.format({c: "{:.1%}" for c in df9.columns if c.startswith("WorldCover")},
+                                          na_rep="").format({c: "{:.1f}" for c in df9.columns if "km²" in c},
+                                                            na_rep=""),
+                         width="stretch", hide_index=True)
+            st.caption("Hansen Global Forest Change is only available for the Amazon scene. "
+                       "Open the Detect change tab for the full maps and tables.")
+
     else:
-        rows = []
-        for e in with_metrics:
-            m = e.metrics
-            pc = m.get("per_class", {})
-            row = {
-                "run": e.name,
-                "model": m.get("model", ""),
-                "mode": m.get("mode", ""),
-                "class weights": m.get("class_weights", m.get("config", {}).get("class_weights")),
-                "test acc": m.get("test_accuracy"),
-                "test macro-F1": m.get("test_macro_f1"),
-                "best val F1": m.get("best_val_macro_f1", m.get("best_val_f1")),
-            }
-            for c in tm.CLASS_NAMES:
-                if c in pc:
-                    row[f"F1 {c}"] = pc[c].get("f1-score")
-            row["weights here"] = "✅" if e.checkpoint else "—"
-            rows.append(row)
-        df = pd.DataFrame(rows).sort_values("test macro-F1", ascending=False)
-        pct_cols = [c for c in df.columns if c.startswith(("test", "best", "F1"))]
-        st.dataframe(df.style.format({c: "{:.2%}" for c in pct_cols}, na_rep="")
-                     .highlight_max(subset=["test macro-F1"], color="#d9f0d3"),
-                     width="stretch", hide_index=True)
-
-        long = df.melt(id_vars="run", value_vars=["test acc", "test macro-F1"], var_name="metric")
-        lo = max(0.0, float(long["value"].min()) - 0.02)
-        st.vega_lite_chart(long, {
-            "mark": {"type": "point", "filled": True, "size": 110, "opacity": 1},
-            "encoding": {
-                "y": {"field": "run", "type": "nominal", "sort": list(df["run"]), "title": None},
-                "x": {"field": "value", "type": "quantitative", "scale": {"domain": [lo, 1], "nice": False},
-                      "axis": {"format": ".1%", "tickCount": 6}, "title": None},
-                "color": {"field": "metric", "type": "nominal",
-                          "scale": {"range": ["#4c78a8", "#f58518"]}, "legend": {"orient": "top", "title": None}},
-                "shape": {"field": "metric", "type": "nominal", "legend": None},
-                "tooltip": [{"field": "run"}, {"field": "metric"}, {"field": "value", "format": ".2%"}],
-            },
-            "height": {"step": 34},
-        }, width="stretch")
-        st.caption("The axis starts near the lowest score so small gaps are visible.")
-
-        pick = st.selectbox("Show figures for", list(df["run"]))
-        e = next(x for x in with_metrics if x.name == pick)
-        c1, c2 = st.columns(2)
-        for col, fname, cap in [(c1, "curves.png", "Training curves"),
-                                (c2, "confusion_matrix.png", "Test confusion matrix")]:
-            p = e.run_dir / fname
-            if p.exists():
-                col.image(str(p), caption=cap, width="stretch")
+        _, question, run_names = next(x for x in tm.EXPERIMENTS if x[0] == choice)
+        runs = [by_name[n] for n in run_names if n in by_name]
+        missing = [n for n in run_names if n not in by_name]
+        if not runs:
+            st.info(f"No results yet for {choice} (expected: {', '.join(run_names)}).")
+        else:
+            df = runs_table(runs)
+            show_runs_table(df)
+            dot_chart(df)
+            if missing:
+                st.caption("Missing from results/: " + ", ".join(missing))
+            show_figures(runs, key=f"fig_{choice}")
