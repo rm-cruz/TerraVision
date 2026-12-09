@@ -152,12 +152,16 @@ def need_model() -> bool:
     return True
 
 
-tab_classify, tab_change, tab_exp = st.tabs(["Classify a tile", "Detect change", "Experiments"])
+# A keyed selector instead of st.tabs: st.tabs forgets the open tab whenever a widget reruns the
+# script, which sent you back to the first tab. The key keeps the choice in session state.
+VIEWS = ["Classify a tile", "Detect change", "Experiments"]
+view = st.radio("View", VIEWS, horizontal=True, key="view", label_visibility="collapsed")
+st.divider()
 
 # --------------------------------------------------------------------------- #
 # Tab 1: classify a tile
 # --------------------------------------------------------------------------- #
-with tab_classify:
+if view == "Classify a tile":
     st.subheader("What land cover is in this tile?")
     st.caption("The model sees a 64×64 px Sentinel-2 RGB patch (640 m × 640 m) and predicts "
                "Forest, Built-up (Residential, Industrial, Highway) or Other.")
@@ -318,7 +322,7 @@ def e9_maps(lb: np.ndarray, la: np.ndarray, rgb_b: np.ndarray, rgb_a: np.ndarray
                 "<span style='color:#fdae61'>&#9632;</span> other change", unsafe_allow_html=True)
 
 
-with tab_change:
+if view == "Detect change":
     st.subheader("How did this area change?")
     st.caption("Each scene is cut into 64×64 px tiles (640 m × 640 m at Sentinel-2's 10 m resolution), "
                "every tile is classified for both dates, and the two class maps are compared.")
@@ -565,7 +569,7 @@ def show_figures(runs, key: str):
             col.image(str(p), caption=f"{e.name}: {cap}", width="stretch")
 
 
-with tab_exp:
+if view == "Experiments":
     st.subheader("Experiment results")
     st.caption("Read from `results/<run>/test_metrics.json` and `reports/e9/`. Every classifier is tested on "
                "the same held-out split (4,050 tiles). New runs appear after Rescan for models.")
